@@ -276,6 +276,79 @@ def force_title_date(title: str, today_compact: str) -> str:
     return title
 
 
+# ----------------------------------------------------------------------------
+# 从 markdown body 兜底解析结构化字段
+# ----------------------------------------------------------------------------
+CALLOUT_RE = re.compile(r"^>\s*[💡]*\s*\*{0,2}苒苒一句话[：:]\*{0,2}\s*(.+)$", re.MULTILINE)
+BULLET_RE = re.compile(r"^-\s*\*{0,2}(国内主线|国际主线|市场与隐忧|明日值得关注)[：:]\*{0,2}\s*(.*)$", re.MULTILINE)
+
+
+def parse_from_markdown_body(raw_text: str) -> dict:
+    """2026-12-09 fix：LLM 没输出末尾 json block 时，从 markdown body 提取结构化字段。
+
+    markdown 模板固定：
+      > 💡 **苒苒一句话：**<punchline>
+      - **国内主线：**<text>
+      - **国际主线：**<text>
+      - **市场与隐忧：**<text>
+      - **明日值得关注：**
+        - <item1> ... (缩进 bullet)
+
+    Returns: dict with punchline/domestic_main/international_main/market_main/tomorrow_watch
+    """
+    out = {
+        "punchline": "",
+        "domestic_main": "",
+        "international_main": "",
+        "market_main": "",
+        "tomorrow_watch": [],
+    }
+
+    m = CALLOUT_RE.search(raw_text)
+    if m:
+        out["punchline"] = m.group(1).strip()
+
+    key_map = {
+        "国内主线": "domestic_main",
+        "国际主线": "international_main",
+        "市场与隐忧": "market_main",
+    }
+    watch_items = []
+    lines = raw_text.split("\n")
+    in_watch = False
+    for line in lines:
+        bm = BULLET_RE.match(line)
+        if bm:
+            label, text = bm.group(1), bm.group(2).strip()
+            if label == "明日值得关注":
+                in_watch = True
+                continue
+            in_watch = False
+            out[key_map[label]] = text
+            continue
+        if in_watch:
+            # 缩进 bullet 或编号列表 → tomorrow_watch 条目
+            item = re.match(r"^\s+(?:[-*+]\s+|\d+\.\s+)(.+)$", line)
+            if item:
+                watch_items.append(item.group(1).strip())
+                continue
+            # 遇到非缩进非空行 → 结束明日关注块
+            if line.strip():
+                in_watch = False
+
+    if watch_items:
+        out["tomorrow_watch"] = watch_items
+
+    if out["punchline"] or out["domestic_main"]:
+        print(
+            f"[parse] markdown body 兜底解析: punchline={bool(out['punchline'])} "
+            f"domestic={bool(out['domestic_main'])} intl={bool(out['international_main'])} "
+            f"market={bool(out['market_main'])} watch={len(watch_items)}",
+            file=sys.stderr,
+        )
+    return out
+
+
 def parse_structured_fields(raw_text: str) -> dict:
     """从 LLM 输出末尾的 ```json 块提取结构化字段"""
     result = {
@@ -289,13 +362,15 @@ def parse_structured_fields(raw_text: str) -> dict:
     # 找末尾 json 块
     matches = JSON_BLOCK_RE.findall(raw_text)
     if not matches:
-        # fallback: 从 H1 提取 title
+        # 2026-12-09 fix：LLM 没输出末尾 json block 时，从 markdown body 兜底解析
+        # （2026-09-24 我把 prompt 里「末尾追加 JSON 块」要求删了防 1027 output filter，
+        #  结果 parse_structured_fields 抓不到 punchline/主线/tomorrow_watch，
+        #  12-09 实测 summary_* 全空 → voice_text 只剩 162 字节残缺版）
         m = TITLE_RE.search(raw_text)
         if m:
             result["title"] = m.group(1).strip()
-            print(f"[parse] WARN: LLM 没输出末尾 json block，从 H1 提取 title={result['title']!r}", file=sys.stderr)
-        else:
-            print("[parse] WARN: LLM 既没 json block 也没 H1，title 为空（Step 5 校验会失败）", file=sys.stderr)
+        print(f"[parse] WARN: LLM 没输出末尾 json block，从 markdown body 兜底解析", file=sys.stderr)
+        result.update(parse_from_markdown_body(raw_text))
         return result
     # 取最后一个 json block（结构化数据块在末尾）
     try:
