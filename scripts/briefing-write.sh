@@ -330,6 +330,33 @@ if [ "${NOTION_HAS_TODAY:-0}" != "1" ]; then
   LLM_TITLE=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("title",""))' "$LLM_OUT")
   LLM_BODY=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("body_markdown",""))' "$LLM_OUT")
   log_info "LLM title=$LLM_TITLE  body length=${#LLM_BODY}"
+  # 2026-12-09 fix：强制改写 markdown body 里的「编制：苒苒 · YYYY-MM-DD HH:MM GMT+8」为真实当前时间。
+  # LLM 自己编的时间戳不可靠（12-09 实测 LLM 写 "10:05"，实际 12:05），prompt 叮嘱没用，
+  # 必须在 python 侧改写。这行同时喂给 Notion page（line 494 notion_create_page_md）
+  # 和部署用的 markdown，所以在这里改一次两边都对。
+  LLM_BODY="$(printf '%s' "$LLM_BODY" | python3 -c '
+import re, sys
+from datetime import datetime, timezone, timedelta
+body = sys.stdin.read()
+now = datetime.now(timezone(timedelta(hours=8)))
+real = now.strftime("%Y-%m-%d %H:%M")
+new_body, n = re.subn(
+    r"(编制：苒苒 · )\d{4}-\d{2}-\d{2} \d{2}:\d{2}( GMT\+8)",
+    lambda m: m.group(1) + real + m.group(2),
+    body,
+)
+if n == 0:
+    # 没有编制行就插一行（紧跟 H1 之后）
+    new_body = re.sub(
+        r"(^# [^\n]+\n)",
+        lambda m: m.group(1) + f"> 编制：苒苒 · {real} GMT+8\n\n",
+        body,
+        count=1,
+    )
+    n = 1
+print(new_body, end="")
+' 2>/dev/null)"
+  log_info "timestamp 强制改写为真实当前时间"
   echo "$LLM_BODY" > "$LLM_MD"
   briefing_assert_file_size "$LLM_MD" 50
 else
