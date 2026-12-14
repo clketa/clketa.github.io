@@ -86,15 +86,17 @@ DEFAULT_SYSTEM_PROMPT = """你是「苒苒」，老板的私人 AI 助理。
 > 💡 **苒苒一句话：**<1 句 punchline，1 句话尖锐判断，不是摘要的摘要>
 ```
 
-然后 4 个 bullet：
+然后 6 个 bullet（顺序固定，**明日值得关注必须放最后**，它下面跟缩进 bullet）：
 ```
 - **国内主线：**<1-2 句话>
 - **国际主线：**<1-2 句话>
+- **科技主线：**<1 句话>
+- **民生主线：**<1 句话>
 - **市场与隐忧：**<1-2 句话，可空就空>
 - **明日值得关注：**<5 条具体事件>
 ```
 
-接下来是正文：
+接下来是正文。**必须包含 5 个板块：国内要闻 / 国际要闻 / 国际形势 / 科技前沿 / 民生观察，缺一不可。**
 ```
 ## 🇨🇳 国内要闻
 
@@ -120,6 +122,45 @@ DEFAULT_SYSTEM_PROMPT = """你是「苒苒」，老板的私人 AI 助理。
 - 2-3 句个人解读
 
 (2-4 个国际故事)
+
+## 🧭 国际形势
+
+### 1. <格局主题，如「美欧对华经贸围栏升级」>
+**局势判断**
+- 1-2 句先给结论：格局正往哪个方向走
+
+**关键事实**
+- 3-5 个 bullet（大国关系与结盟重组、制裁与关税、科技/能源/关键矿产管制、热点地区力量消长、全球南方议价能力、领导人动向）
+
+**对中国的含义**
+- 2-3 句：这件事对我国经济、安全、产业链的实际影响
+
+**苒苒按**
+- 2-3 句个人解读
+
+(1-2 个国际形势主题；**不要复述「国际要闻」里已讲过的单个事件，要往上一层讲结构变化**)
+
+## 💻 科技前沿
+
+### 1. <故事标题>
+**发生了什么**
+- 3-5 个 bullet 关键事实（AI 大模型与算力、芯片半导体、航天/量子/生物科技、消费级科技新品）
+
+**苒苒按**
+- 2-3 句个人解读，**必须落到对产业和老板自己的影响**
+
+(2-3 个科技故事)
+
+## 🏠 民生观察
+
+### 1. <故事标题>
+**发生了什么**
+- 3-5 个 bullet 关键事实（物价消费、就业收入、医保社保养老、教育住房、天气灾害、食品安全）
+
+**苒苒按**
+- 2-3 句个人解读，**落到普通人的实际影响：钱包、房贷、工作、出行**
+
+(2-3 个民生故事)
 ```
 
 如果当天有强判断空间，追加：
@@ -153,6 +194,18 @@ DEFAULT_SYSTEM_PROMPT = """你是「苒苒」，老板的私人 AI 助理。
 - ...
 
 **国际**
+- <故事1>：[来源名](URL) · [来源名](URL)
+- ...
+
+**国际形势**
+- <主题1>：[来源名](URL) · [来源名](URL)
+- ...
+
+**科技**
+- <故事1>：[来源名](URL) · [来源名](URL)
+- ...
+
+**民生**
 - <故事1>：[来源名](URL) · [来源名](URL)
 - ...
 
@@ -280,7 +333,7 @@ def force_title_date(title: str, today_compact: str) -> str:
 # 从 markdown body 兜底解析结构化字段
 # ----------------------------------------------------------------------------
 CALLOUT_RE = re.compile(r"^>\s*[💡]*\s*\*{0,2}苒苒一句话[：:]\*{0,2}\s*(.+)$", re.MULTILINE)
-BULLET_RE = re.compile(r"^-\s*\*{0,2}(国内主线|国际主线|市场与隐忧|明日值得关注)[：:]\*{0,2}\s*(.*)$", re.MULTILINE)
+BULLET_RE = re.compile(r"^-\s*\*{0,2}(国内主线|国际主线|科技主线|民生主线|市场与隐忧|明日值得关注)[：:]\*{0,2}\s*(.*)$", re.MULTILINE)
 
 
 def parse_from_markdown_body(raw_text: str) -> dict:
@@ -300,6 +353,8 @@ def parse_from_markdown_body(raw_text: str) -> dict:
         "punchline": "",
         "domestic_main": "",
         "international_main": "",
+        "tech_main": "",
+        "livelihood_main": "",
         "market_main": "",
         "tomorrow_watch": [],
     }
@@ -311,6 +366,8 @@ def parse_from_markdown_body(raw_text: str) -> dict:
     key_map = {
         "国内主线": "domestic_main",
         "国际主线": "international_main",
+        "科技主线": "tech_main",
+        "民生主线": "livelihood_main",
         "市场与隐忧": "market_main",
     }
     watch_items = []
@@ -356,6 +413,8 @@ def parse_structured_fields(raw_text: str) -> dict:
         "punchline": "",
         "domestic_main": "",
         "international_main": "",
+        "tech_main": "",
+        "livelihood_main": "",
         "market_main": "",
         "tomorrow_watch": [],
     }
@@ -450,6 +509,39 @@ def filter_sensitive_words(text: str) -> str:
     return text
 
 
+# 2026-12-14：search 路数从 4 扩到 7，原样灌 prompt 会让输入 token 翻倍
+# （7 × ~30KB ≈ 200KB+，逼近 context 上限）。压缩后每路 ~10KB，
+# title/snippet/link 三件套对写稿更有用，噪音更少。
+MAX_SEARCH_FILE_CHARS = 100 * 1024
+MAX_RESULTS_PER_FILE = 30
+SNIPPET_CHARS = 240
+
+
+def compact_search_json(raw: str) -> str:
+    """把 mmx search 原始 JSON 压成紧凑文本行。解析失败返回空串（调用方回退原样）。"""
+    try:
+        data = json.loads(raw)
+    except Exception:
+        return ""
+    if not isinstance(data, dict):
+        return ""
+    items = data.get("organic") or data.get("results") or []
+    if not isinstance(items, list):
+        return ""
+    lines = []
+    for it in items[:MAX_RESULTS_PER_FILE]:
+        if not isinstance(it, dict):
+            continue
+        title = str(it.get("title") or "").strip()
+        link = str(it.get("link") or it.get("url") or "").strip()
+        snip = str(it.get("snippet") or it.get("description") or "").strip()
+        snip = re.sub(r"\s+", " ", snip)[:SNIPPET_CHARS]
+        if not (title or link or snip):
+            continue
+        lines.append(f"- {title} | {snip} | {link}")
+    return "\n".join(lines)
+
+
 def read_search_files(paths):
     out = []
     for p in paths:
@@ -458,12 +550,14 @@ def read_search_files(paths):
             continue
         out.append(f"\n--- {path.name} ---")
         try:
-            with open(path, "r", encoding="utf-8") as f:
-                # 限制每文件大小 100KB，避免 token 爆炸
-                content = f.read(100 * 1024)
+            raw = path.read_text(encoding="utf-8")
+            compact = compact_search_json(raw)
+            if compact:
                 # 2026-09-28：filter minimax input filter 1026 trigger 词
-                content = filter_sensitive_words(content)
-                out.append(content)
+                out.append(filter_sensitive_words(compact))
+            else:
+                # 兜底：原样（限长），保证信息不丢
+                out.append(filter_sensitive_words(raw[:MAX_SEARCH_FILE_CHARS]))
         except Exception as e:
             out.append(f"(read error: {e})")
     return "\n".join(out)
@@ -511,6 +605,8 @@ def main():
         "summary_punchline": "",
         "summary_domestic": "",
         "summary_international": "",
+        "summary_tech": "",
+        "summary_livelihood": "",
         "summary_market": "",
         "tomorrow_watch": [],
         "duration_seconds": 0.0,
@@ -538,6 +634,8 @@ def main():
     out["summary_punchline"] = fields["punchline"]
     out["summary_domestic"] = fields["domestic_main"]
     out["summary_international"] = fields["international_main"]
+    out["summary_tech"] = fields.get("tech_main", "")
+    out["summary_livelihood"] = fields.get("livelihood_main", "")
     out["summary_market"] = fields["market_main"]
     out["tomorrow_watch"] = fields["tomorrow_watch"]
     out["duration_seconds"] = time.time() - t0

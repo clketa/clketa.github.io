@@ -17,7 +17,7 @@
 #   1  - 通用错误（参数解析等）
 #   2  - env 加载失败（NOTION_API_TOKEN 缺失）
 #   3  - Notion 路径解析失败
-#   4  - 4 路 web_search 全部失败
+#   4  - 7 路 web_search 全部失败
 #   5  - LLM 调用失败
 #   6  - 封面图生成失败
 #   7  - 封面图上传到 Notion 失败
@@ -199,16 +199,16 @@ else
 fi
 
 # ----------------------------------------------------------------------------
-# Step 4: 4 路并行 web_search → JSONL
+# Step 4: 7 路并行 web_search → JSONL（2026-12-14 扩路：新增国际形势/科技前沿/民生）
 # ----------------------------------------------------------------------------
-log_section "Step 4: 4-way web_search"
+log_section "Step 4: 7-way web_search"
 SEARCH_DIR="${BRIEFING_TMP_DIR}/search-${TODAY_COMPACT}"
 mkdir -p "$SEARCH_DIR"
 SEARCH_FILES=()
 
-# 2026-08-16 修复：NOTION_HAS_TODAY=1 时跳过 4 路 web_search（已写过的页面不需要重查）
+# 2026-08-16 修复：NOTION_HAS_TODAY=1 时跳过 7 路 web_search（已写过的页面不需要重查）
 if [ "${NOTION_HAS_TODAY:-0}" = "1" ]; then
-  log_info "今日已有简报，跳过 4-way web_search"
+  log_info "今日已有简报，跳过 7-way web_search"
 fi
 
 run_search() {
@@ -236,20 +236,29 @@ if [ "${NOTION_HAS_TODAY:-0}" != "1" ]; then
   SEARCH_FILES=(
     "${SEARCH_DIR}/domestic.jsonl"
     "${SEARCH_DIR}/international.jsonl"
+    "${SEARCH_DIR}/intl_situation.jsonl"
     "${SEARCH_DIR}/tech_finance.jsonl"
+    "${SEARCH_DIR}/tech_frontier.jsonl"
+    "${SEARCH_DIR}/livelihood.jsonl"
     "${SEARCH_DIR}/markets.jsonl"
   )
-  run_search "domestic"     "$TODAY 中国 国内 重要新闻 头条" &
+  run_search "domestic"       "$TODAY 中国 国内 重要新闻 头条" &
   PID1=$!
-  run_search "international" "$TODAY world top stories breaking news" &
+  run_search "international"  "$TODAY world top stories breaking news" &
   PID2=$!
-  run_search "tech_finance"  "$TODAY 科技 财经 重要新闻 半导体 AI" &
+  run_search "intl_situation" "$TODAY 国际形势 地缘政治 大国关系 制裁 关税 能源 关键矿产" &
   PID3=$!
-  run_search "markets"       "global financial markets $TODAY Fed ECB central bank" &
+  run_search "tech_finance"   "$TODAY 科技 财经 重要新闻 半导体 AI" &
   PID4=$!
-  wait $PID1 $PID2 $PID3 $PID4
+  run_search "tech_frontier"  "$TODAY AI model launch chip semiconductor space quantum biotech breakthrough" &
+  PID5=$!
+  run_search "livelihood"     "$TODAY 民生 物价 CPI 就业 医保 社保 养老 教育 住房 天气 灾害 食品安全" &
+  PID6=$!
+  run_search "markets"        "global financial markets $TODAY Fed ECB central bank" &
+  PID7=$!
+  wait $PID1 $PID2 $PID3 $PID4 $PID5 $PID6 $PID7
 
-  # 校验 4 路是否都成功
+  # 校验 7 路是否都成功
   SEARCH_OK=0
   for f in "${SEARCH_FILES[@]}"; do
     if grep -q '"error"' "$f" 2>/dev/null; then
@@ -258,14 +267,14 @@ if [ "${NOTION_HAS_TODAY:-0}" != "1" ]; then
       SEARCH_OK=$((SEARCH_OK+1))
     fi
   done
-  log_info "search OK count: $SEARCH_OK / 4"
+  log_info "search OK count: $SEARCH_OK / 7"
   if [ "$SEARCH_OK" -eq 0 ] && [ "$DRY_RUN" != "1" ]; then
-    log_error "4 路 search 全部失败"
+    log_error "7 路 search 全部失败"
     exit 4
   fi
 else
-  log_info "今日已有简报，跳过 4-way web_search"
-  SEARCH_OK=4  # 占位，让下游 Step 5 走 NOTION_HAS_TODAY 分支
+  log_info "今日已有简报，跳过 7-way web_search"
+  SEARCH_OK=7  # 占位，让下游 Step 5 走 NOTION_HAS_TODAY 分支
 fi
 
 # ----------------------------------------------------------------------------
@@ -593,7 +602,7 @@ if [ "${NOTION_HAS_TODAY:-0}" = "1" ]; then
   VOICE_MP3=""
   SKIP_VOICE=1
 else
-  # 构造语音文本（BRIEFING MODE 顺序：punchline + 标题 + 国内主线 + 国际主线 + 覆盖范围）
+  # 构造语音文本（BRIEFING MODE 顺序：punchline + 标题 + 国内主线 + 国际主线 + 科技主线 + 民生主线 + 覆盖范围）
   VOICE_COVERAGE=$([ "$IS_MONDAY" = "1" ] && echo "周一含周历" || echo "非周一不含周历")
   VOICE_TEXT="$(python3 -c '
 import json, sys
@@ -604,12 +613,16 @@ title = llm.get("title","")
 punch = llm.get("summary_punchline","")
 dom = llm.get("summary_domestic","")
 intl = llm.get("summary_international","")
+tech = llm.get("summary_tech","")
+life = llm.get("summary_livelihood","")
 out = []
 out.append(f"老板，今日简报跑完了。{date}")
 out.append(f"标题：{title}")
 if punch: out.append(f"punchline：{punch}")
 if dom: out.append(f"国内主线：{dom}")
 if intl: out.append(f"国际主线：{intl}")
+if tech: out.append(f"科技主线：{tech}")
+if life: out.append(f"民生主线：{life}")
 out.append(f"覆盖范围：已避重 / 已后续标注 / {coverage}")
 print("\n".join(out))
 ' "$LLM_OUT" "$TODAY" "$VOICE_COVERAGE" 2>/dev/null || echo "（语音文本构造失败）")"
